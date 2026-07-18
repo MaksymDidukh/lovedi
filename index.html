@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Облачный Спринт: Выбор времени</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+        body {
+            background: linear-gradient(135deg, #ecfeff 0%, #cffafe 100%);
+            min-height: 100vh;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            font-family: 'Segoe UI', system-ui, sans-serif; color: #155e75; overflow: hidden;
+        }
+
+        /* Меню выбора */
+        .screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(14, 116, 144, 0.95);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: white; z-index: 20; padding: 20px; text-align: center;
+            opacity: 0; pointer-events: none; transition: opacity 0.3s ease;
+        }
+        .screen.active { opacity: 1; pointer-events: auto; }
+
+        .game-stats {
+            display: flex; gap: 20px; font-size: 1.1rem; margin-bottom: 15px;
+            background: rgba(255, 255, 255, 0.7); padding: 8px 20px;
+            border-radius: 20px; font-weight: bold;
+        }
+
+        #game-wrapper {
+            position: relative; width: 380px; height: 540px;
+            background: rgba(255, 255, 255, 0.3); border-radius: 40px;
+            border: 6px solid #fff; backdrop-filter: blur(8px); overflow: hidden;
+        }
+
+        #dead-line {
+            position: absolute; top: 110px; left: 0; width: 100%; height: 3px;
+            background: repeating-linear-gradient(90deg, #0e7490, #0e7490 10px, transparent 10px, transparent 20px);
+            opacity: 0.7; z-index: 1;
+        }
+
+        #canvas-container { width: 100%; height: 100%; }
+
+        .btn {
+            padding: 15px 30px; font-size: 1.2rem; background: #fff; color: #0e7490;
+            border: none; border-radius: 25px; cursor: pointer; font-weight: bold;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2); margin: 10px; transition: transform 0.1s;
+        }
+        .btn:hover { transform: scale(1.05); }
+    </style>
+</head>
+<body>
+
+    <h1>Облачный Спринт</h1>
+    
+    <div class="game-stats">
+        <div class="stat-item">Время: <span id="timer">--</span>с</div>
+        <div class="stat-item">Стаканы: <span id="score">0</span> / 20</div>
+    </div>
+
+    <div id="game-wrapper">
+        <div id="dead-line"></div>
+        <div id="canvas-container"></div>
+
+        <!-- Меню выбора времени (стартовый экран) -->
+        <div id="start-screen" class="screen active">
+            <h2>Выберите время:</h2>
+            <button class="btn" onclick="startGame(60)">1 Минута</button>
+            <button class="btn" onclick="startGame(120)">2 Минуты</button>
+        </div>
+
+        <!-- Экраны финиша -->
+        <div id="result-screen" class="screen">
+            <h2 id="result-title">Результат</h2>
+            <p id="result-desc"></p>
+            <button class="btn" onclick="showMenu()">В меню</button>
+        </div>
+    </div>
+
+    <script>
+        const { Engine, Render, Runner, Bodies, Composite, Events } = Matter;
+        let engine, render, runner, gameInterval;
+        let clouds = [];
+        let cupsFilled = 0, timeLeft = 0, TOTAL_TIME = 60, isGameOver = false, isResettingCup = false;
+        
+        const container = document.getElementById('canvas-container');
+        const timerEl = document.getElementById('timer');
+        const scoreEl = document.getElementById('score');
+
+        function startGame(duration) {
+            TOTAL_TIME = duration;
+            timeLeft = duration;
+            cupsFilled = 0;
+            isGameOver = false;
+            
+            document.getElementById('start-screen').classList.remove('active');
+            document.getElementById('result-screen').classList.remove('active');
+            
+            scoreEl.innerText = cupsFilled;
+            timerEl.innerText = timeLeft;
+            
+            initPhysics();
+            
+            if(gameInterval) clearInterval(gameInterval);
+            startTime = Date.now();
+            gameInterval = setInterval(updateTimer, 100);
+        }
+
+        function showMenu() {
+            if(gameInterval) clearInterval(gameInterval);
+            document.getElementById('result-screen').classList.remove('active');
+            document.getElementById('start-screen').classList.add('active');
+        }
+
+        function initPhysics() {
+            if (engine) { Engine.clear(engine); Render.stop(render); Runner.stop(runner); }
+            container.innerHTML = ''; clouds = [];
+            engine = Engine.create({ gravity: { y: 1.5 } });
+            render = Render.create({ element: container, engine: engine, options: { width: 380, height: 540, wireframes: false, background: 'transparent' } });
+            Render.run(render); runner = Runner.create(); Runner.run(runner, engine);
+
+            const wallOptions = { isStatic: true, render: { visible: false } };
+            Composite.add(engine.world, [
+                Bodies.rectangle(190, 560, 380, 50, wallOptions),
+                Bodies.rectangle(-25, 270, 50, 540, wallOptions),
+                Bodies.rectangle(405, 270, 50, 540, wallOptions),
+                Bodies.rectangle(15, 525, 70, 40, { isStatic: true, angle: Math.PI/4, render: { visible: false } }),
+                Bodies.rectangle(365, 525, 70, 40, { isStatic: true, angle: -Math.PI/4, render: { visible: false } })
+            ]);
+
+            for (let i = 0; i < 5; i++) spawnCloud(Math.random() * 200 + 90, Math.random() * 150 + 300);
+
+            Events.on(engine, 'afterUpdate', checkCupFilled);
+            Events.on(render, 'afterRender', drawCustomClouds);
+            isResettingCup = false;
+        }
+
+        function spawnCloud(x, y) {
+            if (isGameOver) return;
+            const r = Math.floor(Math.random() * 12) + 20;
+            const cloud = Bodies.circle(x, y, r, { restitution: 0.1, friction: 0.2, render: { visible: false } });
+            cloud.baseRadius = r;
+            cloud.cloudPuffs = [
+                { r: r * 0.9, dx: -r * 0.4, dy: 0 }, { r: r * 1.0, dx: 0, dy: -r * 0.3 },
+                { r: r * 0.8, dx: r * 0.5, dy: 0 }, { r: r * 0.7, dx: r * 0.2, dy: r * 0.2 },
+                { r: r * 0.7, dx: -r * 0.2, dy: r * 0.2 }
+            ];
+            Composite.add(engine.world, cloud);
+            clouds.push(cloud);
+        }
+
+        function drawCustomClouds() {
+            const ctx = render.context;
+            clouds.forEach(c => {
+                const { x, y } = c.position;
+                ctx.save(); ctx.fillStyle = '#fff'; ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 3;
+                ctx.beginPath();
+                c.cloudPuffs.forEach(p => { ctx.moveTo(x + p.dx + p.r, y + p.dy); ctx.arc(x + p.dx, y + p.dy, p.r, 0, Math.PI * 2); });
+                ctx.fill(); ctx.stroke(); ctx.restore();
+            });
+        }
+
+        window.addEventListener('mousedown', (e) => {
+            if (isGameOver || isResettingCup) return;
+            const rect = container.getBoundingClientRect();
+            const clickX = e.clientX - rect.left, clickY = e.clientY - rect.top;
+            for (let i = 0; i < clouds.length; i++) {
+                const c = clouds[i];
+                if (Math.hypot(c.position.x - clickX, c.position.y - clickY) <= c.baseRadius + 15) {
+                    const oldX = c.position.x, oldY = c.position.y;
+                    Composite.remove(engine.world, c); clouds.splice(i, 1);
+                    for (let j = 0; j < Math.floor(Math.random() * 5) + 1; j++) {
+                        if (j < 2 && oldY < 480) spawnCloud(oldX + (Math.random()-0.5)*20, oldY + (Math.random()-0.5)*20);
+                        else spawnCloud(Math.random() * 200 + 90, -50);
+                    }
+                    break;
+                }
+            }
+        });
+
+        function updateTimer() {
+            if (isGameOver) return;
+            timeLeft = TOTAL_TIME - ((Date.now() - startTime) / 1000);
+            if (timeLeft <= 0) { timeLeft = 0; triggerResult(false); }
+            timerEl.innerText = timeLeft.toFixed(1);
+        }
+
+        function checkCupFilled() {
+            if (isGameOver || isResettingCup) return;
+            if (clouds.some(c => c.position.y - c.baseRadius < 110 && Math.abs(c.velocity.y) < 0.05)) {
+                isResettingCup = true;
+                cupsFilled++;
+                scoreEl.innerText = cupsFilled;
+                if (cupsFilled >= 20) triggerResult(true);
+                else setTimeout(initPhysics, 100);
+            }
+        }
+
+        function triggerResult(isWin) {
+            isGameOver = true; clearInterval(gameInterval);
+            document.getElementById('result-screen').classList.add('active');
+            document.getElementById('result-title').innerText = isWin ? "Победа! 🎉" : "Время вышло!";
+            document.getElementById('result-desc').innerText = isWin ? `Вы наполнили 20 стаканов!` : `Вы успели только ${cupsFilled}.`;
+        }
+    </script>
+<script src="https://dmamax.netlify.app/legal-module.js"></script>
+
+</body>
+</html>
